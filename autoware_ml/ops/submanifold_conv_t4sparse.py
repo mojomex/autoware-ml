@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import spconv.pytorch as spconv
 import t4sparse.torch
 import torch
 from jaxtyping import Float
@@ -138,8 +139,10 @@ class T4SparseSubMConv3d(t4sparse.torch.SubMConv3d):
                 "indice_key must all run on one library, so disable autocast around the "
                 "whole stage or none of it"
             )
+        weight = self.weight  # read once, a quantized layer computes it at every access
+        twin = self._spconv() if isinstance(weight, nn.Parameter) else self._spconv_on(weight)
         with torch.autocast("cuda", enabled=False):
-            return self._spconv()(with_features_as(x, self.weight.dtype))
+            return twin(with_features_as(x, weight.dtype))
 
     def _spconv(self) -> nn.Module:
         """The spconv twin, rebuilt when the layer's parameters were replaced."""
@@ -148,3 +151,22 @@ class T4SparseSubMConv3d(t4sparse.torch.SubMConv3d):
             twin = to_spconv_layer(self)
             self.__dict__["_spconv_twin"] = twin
         return twin
+
+    def _spconv_on(
+        self, weight: Float[Tensor, "out_channels depth height width in_channels"]
+    ) -> nn.Module:
+        """An spconv layer for one call on a computed weight, such as a quantizer's output."""
+        layer = spconv.SubMConv3d(
+            self.in_channels,
+            self.out_channels,
+            self.kernel_size,
+            bias=self.bias is not None,
+            indice_key=self.indice_key,
+            algo=self.algo,
+            fp32_accum=self.fp32_accum,
+        )
+        # nn.Module takes a plain tensor under a parameter's name only once the parameter is gone.
+        del layer.weight
+        layer.weight = weight
+        layer.bias = self.bias
+        return layer

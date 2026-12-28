@@ -90,11 +90,20 @@ def replace_submconv3d_for_export(module: nn.Module) -> None:
 
     Args:
         module: Module hierarchy traversed in-place.
+
+    Raises:
+        ValueError: Raised when a convolution is quantized, spconv's nodes carry no scales.
     """
     for name, child in list(module.named_children()):
         if isinstance(child, ExportableSubMConv3d):
             continue
         if isinstance(child, (spconv.SubMConv3d, SubMConv3d)):
+            quantizer = getattr(child, "input_quantizer", None)
+            if quantizer is not None and quantizer.is_enabled:
+                raise ValueError(
+                    f"The sparse convolution '{name}' is quantized and exports on t4sparse only: "
+                    "set export_sparse_conv=t4sparse."
+                )
             exportable_child = ExportableSubMConv3d(
                 child.in_channels,
                 child.out_channels,
@@ -851,8 +860,11 @@ class Cpe(PointSequential):
         equals ``conv_{W1 W}(x) + W1 b0 + b1``, with ``W1`` applied along the output channels of
         the KRSC weight ``[C_out, kd, kh, kw, C_in]``. The encoding then runs as the convolution
         followed by its layer norm. Meant for an export copy, the parameters change in place.
+        Does nothing the second time.
         """
         conv, linear, _ = self.children()
+        if isinstance(linear, nn.Identity):
+            return
         conv_weight = conv.weight.double()
         linear_weight = linear.weight.double()
         folded_conv_weight = (
@@ -861,7 +873,7 @@ class Cpe(PointSequential):
         folded_conv_bias = linear.bias.double() + linear_weight @ conv.bias.double()
         conv.weight.copy_(folded_conv_weight.to(conv.weight.dtype))
         conv.bias.copy_(folded_conv_bias.to(conv.bias.dtype))
-        self.add_module("1", nn.Identity())
+        self.add_module("1", nn.Identity().train(self.training))
 
 
 class Block(PointModule):
