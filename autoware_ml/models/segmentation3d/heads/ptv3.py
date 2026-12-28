@@ -39,6 +39,7 @@ from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.losses.segmentation3d.lovasz import LovaszLoss
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     Block,
+    ExportSparseConv,
     PointSequential,
     SerializedUnpooling,
     deepcopy_without_flash,
@@ -108,6 +109,7 @@ class PTv3Seg3DDecoderHead(nn.Module):
         class_names: Sequence[str] | None = None,
         class_sets: Mapping[str, Sequence[str]] | None = None,
         activation_checkpointing: bool = False,
+        export_sparse_conv: ExportSparseConv = ExportSparseConv.SPCONV,
     ) -> None:
         """Initialize the PTv3 segmentation decoder head.
 
@@ -147,8 +149,11 @@ class PTv3Seg3DDecoderHead(nn.Module):
                 the summed probability of the set (see :meth:`loss`).
             activation_checkpointing: Recompute the attention and MLP activations of the
                 decoder blocks in the backward pass, see the encoder ``Block``.
+            export_sparse_conv: The library whose nodes the exported graph runs the sparse
+                convolutions on.
         """
         super().__init__()
+        self.export_sparse_conv = ExportSparseConv(export_sparse_conv)
         self.order = list(order)
         self.num_classes = int(num_classes)
         self.ignore_index = int(ignore_index)
@@ -445,7 +450,7 @@ class PTv3Seg3DDecoderHead(nn.Module):
         """
         export_head = deepcopy_without_flash(self)
         export_head.set_serialization_order(order)
-        prepare_point_module_for_export(export_head)
+        prepare_point_module_for_export(export_head, self.export_sparse_conv)
         return export_head
 
 

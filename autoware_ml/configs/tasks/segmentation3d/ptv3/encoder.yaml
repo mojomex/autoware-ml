@@ -23,3 +23,6 @@ upcast_softmax: false
 # saved for a slower step. Turn it on only when training does not fit in GPU memory; see
 # "Activation checkpointing" in docs/models/ptv3.md.
 activation_checkpointing: false
+# The library whose nodes an exported graph runs its sparse convolutions on: spconv or t4sparse,
+# see "Export on t4sparse" in docs/models/ptv3.md.
+export_sparse_conv: spconv

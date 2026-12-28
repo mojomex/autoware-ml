@@ -466,7 +466,7 @@ def move_targets_to_device(
     )
 
 
-def build_litept_encoder() -> LitePTEncoder:
+def build_litept_encoder(enc_channels: Sequence[int] = (12, 24, 24)) -> LitePTEncoder:
     """Return a small LitePT encoder exercising both gating directions.
 
     Stages 0 and 1 are convolution-only and stage 2 is attention-only, so the
@@ -478,7 +478,7 @@ def build_litept_encoder() -> LitePTEncoder:
         order=("z",),
         stride=(2, 2),
         enc_depths=(1, 1, 1),
-        enc_channels=(12, 24, 24),
+        enc_channels=tuple(enc_channels),
         enc_num_head=(1, 2, 2),
         enc_patch_size=(2, 2, 2),
         mlp_ratio=2.0,
@@ -494,15 +494,17 @@ def build_litept_encoder() -> LitePTEncoder:
     )
 
 
-def build_litept_seg3d_head(num_classes: int = 3) -> PTv3Seg3DDecoderHead:
+def build_litept_seg3d_head(
+    num_classes: int = 3, enc_channels: Sequence[int] = (12, 24, 24)
+) -> PTv3Seg3DDecoderHead:
     """Return a LitePT-style decoder head: unpooling only, no decoder blocks."""
     return PTv3Seg3DDecoderHead(
         num_classes=num_classes,
         ignore_index=-1,
         order=("z",),
-        enc_channels=(12, 24, 24),
+        enc_channels=tuple(enc_channels),
         dec_depths=(0, 0),
-        dec_channels=(12, 24),
+        dec_channels=tuple(enc_channels[:-1]),
         dec_num_head=(1, 2),
         dec_patch_size=(2, 2),
         mlp_ratio=2.0,
@@ -522,14 +524,15 @@ def build_litept_seg3d_head(num_classes: int = 3) -> PTv3Seg3DDecoderHead:
 
 def build_litept_seg3d_model(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
+    enc_channels: Sequence[int] = (12, 24, 24),
 ) -> PTv3Segmentation3DModel:
     """Return a LitePT segmentation model using the unchanged PTv3 task wrapper."""
     return PTv3Segmentation3DModel(
         log_dict_configs=LogDictConfigs(prog_bar=False),
         data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
-        encoder=build_litept_encoder(),
+        encoder=build_litept_encoder(enc_channels),
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
-        seg3d_head=build_litept_seg3d_head(),
+        seg3d_head=build_litept_seg3d_head(enc_channels=enc_channels),
         optimizer=lambda params: torch.optim.AdamW(params, lr=1e-3),
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),

@@ -297,6 +297,28 @@ by the model's `deployment_graphs()`:
   declares: `dense_heatmap`, `query_heatmap_score`, `query_labels`, `heatmap`,
   `center`, `height`, `dim`, `rot`, and `vel` when the head regresses velocity.
 
+### Export on t4sparse
+
+By default the graphs hold spconv's nodes, which the spconv plugins and t4sparse's plugin
+library both read. With `model.encoder.export_sparse_conv=t4sparse` the encoder and the
+segmentation head export t4sparse's own nodes instead, `SubMRulebook` and `SubMConv`.
+t4sparse has no fp32 kernels, so these two graphs need `precision: fp16` for an engine:
+
+```bash
+autoware-ml deploy \
+    --config-name <PTv3 or LitePT experiment> \
+    --weights <checkpoint> \
+    model.encoder.export_sparse_conv=t4sparse \
+    +deploy.onnx.modules.ptv3_encoder.precision=fp16 \
+    +deploy.onnx.modules.ptv3_seg3d_head.precision=fp16
+```
+
+An engine build then needs `libt4sparse_trt_plugins.so` of
+[t4sparse](https://github.com/tier4/t4sparse) in `deploy.tensorrt.plugin_libraries`, next to
+the library with `SegmentCSR`. t4sparse's kernels take channel counts that are multiples of
+32, so the export refuses the `large` configs (54, 108, ... channels). Training and testing
+take any width.
+
 ## Implementation
 
 | Path                                                                    | Description                                        |
