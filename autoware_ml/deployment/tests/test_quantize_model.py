@@ -258,7 +258,7 @@ class TestQuantizeModel(unittest.TestCase):
         Expected: ValueError naming the head, before the validation split is set up.
         Check: the message, and the calls that set up the data module.
         """
-        with self.assertRaisesRegex(ValueError, "'head' holds no 2D convolution"):
+        with self.assertRaisesRegex(ValueError, "'head' holds no convolution"):
             self._quantize(("backbone", "head"))
         self.assertEqual(self.datamodule.mock_calls, [])
 

@@ -23,6 +23,8 @@ import logging
 
 import modelopt.torch.quantization as mtq
 from modelopt.torch.quantization.extensions import get_cuda_ext
+from modelopt.torch.quantization.nn import QuantModuleRegistry
+from t4sparse.torch.modelopt import register_quant_modules
 from torch import nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
@@ -30,9 +32,13 @@ from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.quantization.config import QuantizationConfig
 from autoware_ml.deployment.quantization.histogram_mse_calibrator import HistogramMseCalibrator
 from autoware_ml.models.module_base_model import ModuleBaseModel
+from autoware_ml.models.segmentation3d.encoders.ptv3 import Cpe
+from autoware_ml.ops.submanifold_conv import SubMConv3d
 from autoware_ml.types.dataset import SplitType
 
 logger = logging.getLogger(__name__)
+
+Convolution = nn.Conv2d | nn.ConvTranspose2d | SubMConv3d
 
 
 def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: DataModule) -> None:
@@ -40,7 +46,8 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
 
     The model then computes with rounded values, and its ONNX export carries each scale in a
     ``QuantizeLinear`` / ``DequantizeLinear`` pair. The export works with ``dynamo: false`` only,
-    and scales in fp16 need opset 19.
+    and scales in fp16 need opset 19. A sparse convolution exports on t4sparse's nodes, into which
+    ``t4sparse.onnx.fuse_file`` moves the scales.
 
     Args:
         model: The model with its trained weights, in eval mode.
@@ -56,6 +63,15 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
     if not cfg.modules:
         return
     layers = select_convolutions(model, cfg.modules)
+    if any(isinstance(layer, SubMConv3d) for layer in layers.values()):
+        register_quant_modules()
+        # ModelOpt skips a subclass with a forward() of its own unless it is registered too.
+        QuantModuleRegistry.register_subclass(SubMConv3d, "autoware_ml.SubMConv3d")
+        for module in model.modules():
+            # The export folds this layer into the convolution, which would change the weights
+            # under their ranges.
+            if isinstance(module, Cpe):
+                module.fold_linear()
     batches = calibration_batches(model, cfg.calibration_samples, datamodule)
     if model.device.type == "cuda":
         # ModelOpt only warns when it cannot compile its CUDA kernels, and the export then ends in
@@ -93,10 +109,8 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
     logger.info("Quantized %d convolutions to INT8: %s", len(layers), ", ".join(layers))
 
 
-def select_convolutions(
-    model: nn.Module, roots: Sequence[str]
-) -> dict[str, nn.Conv2d | nn.ConvTranspose2d]:
-    """Give the 2D convolutions of some submodules.
+def select_convolutions(model: nn.Module, roots: Sequence[str]) -> dict[str, Convolution]:
+    """Give the 2D and the sparse submanifold convolutions of some submodules.
 
     Args:
         model: The model.
@@ -114,10 +128,10 @@ def select_convolutions(
         layers = {
             name: layer
             for name, layer in model.get_submodule(root).named_modules(prefix=root)
-            if isinstance(layer, (nn.Conv2d, nn.ConvTranspose2d))
+            if isinstance(layer, Convolution)
         }
         if not layers:
-            raise ValueError(f"deploy.quantization.modules: '{root}' holds no 2D convolution.")
+            raise ValueError(f"deploy.quantization.modules: '{root}' holds no convolution.")
         selected.update(layers)
     return selected
 
