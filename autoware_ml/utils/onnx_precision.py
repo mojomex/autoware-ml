@@ -37,6 +37,10 @@ from onnxconverter_common import float16
 logger = logging.getLogger(__name__)
 
 
+# Position of the bias among the inputs of t4sparse's SubMConv node.
+SUBM_CONV_BIAS = 6
+
+
 class OnnxPrecision(StrEnum):
     """
     Float precision baked into an exported ONNX.
@@ -105,6 +109,8 @@ def _convert_to_fp16(onnx_path: Path) -> Path:
             f"found: {', '.join(subgraph_nodes)}"
         )
 
+    subm_conv_biases = _subm_conv_biases(model)
+
     # keep_io_types keeps the graph boundary fp32 via cast layers inside the model, so engine
     # I/O and consumers' buffers stay fp32 regardless of the internal precision.
     #
@@ -118,6 +124,7 @@ def _convert_to_fp16(onnx_path: Path) -> Path:
         disable_shape_infer=True,  # custom plugin ops break ONNX shape inference
     )
 
+    _restore_subm_conv_biases(converted, subm_conv_biases)
     n_rewired = _rewire_dual_use_outputs(converted)
     n_recast = _retarget_stray_float_casts(converted)
     logger.info(
@@ -130,6 +137,42 @@ def _convert_to_fp16(onnx_path: Path) -> Path:
 
     onnx.save(converted, onnx_path.as_posix())
     return onnx_path
+
+
+def _subm_conv_biases(model: onnx.ModelProto) -> dict[str, onnx.TensorProto]:
+    """Return a copy of the bias of every ``SubMConv`` node, by the node's output name."""
+    initializers = {tensor.name: tensor for tensor in model.graph.initializer}
+    biases = {}
+    for node in model.graph.node:
+        if node.op_type != "SubMConv":
+            continue
+        if node.input[SUBM_CONV_BIAS] not in initializers:
+            raise ValueError(
+                f"The bias of SubMConv node '{node.name}' is not a constant. Run "
+                "t4sparse.onnx.fuse_file as the module's modify_graph, it makes it one."
+            )
+        bias = onnx.TensorProto()
+        bias.CopyFrom(initializers[node.input[SUBM_CONV_BIAS]])
+        biases[node.output[0]] = bias
+    return biases
+
+
+def _restore_subm_conv_biases(model: onnx.ModelProto, biases: dict[str, onnx.TensorProto]) -> None:
+    """Give every ``SubMConv`` node its fp32 bias back.
+
+    t4sparse's plugin adds the bias in fp32 whatever the type of the features, and refuses
+    another type.
+    """
+    for node in model.graph.node:
+        if node.op_type != "SubMConv":
+            continue
+        bias = biases[node.output[0]]
+        bias.name = f"{bias.name}_fp32"
+        halved, node.input[SUBM_CONV_BIAS] = node.input[SUBM_CONV_BIAS], bias.name
+        model.graph.initializer.append(bias)
+        if not any(halved in other.input for other in model.graph.node):
+            unused = next(t for t in model.graph.initializer if t.name == halved)
+            model.graph.initializer.remove(unused)
 
 
 def _rewire_dual_use_outputs(model: Any) -> int:

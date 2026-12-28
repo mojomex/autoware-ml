@@ -24,6 +24,7 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Sequence
+from enum import StrEnum
 from functools import partial
 from typing import Any
 
@@ -57,6 +58,15 @@ def load_flash_attn_module() -> Any:
     return importlib.import_module("flash_attn")
 
 
+class ExportSparseConv(StrEnum):
+    """The library whose nodes an exported graph runs its sparse convolutions on."""
+
+    # GetIndicePairsImplicitGemm and ImplicitGemm.
+    SPCONV = "spconv"
+    # SubMRulebook and SubMConv, for channel counts that are multiples of 32.
+    T4SPARSE = "t4sparse"
+
+
 def is_sparse_conv_module(module: nn.Module) -> bool:
     """Return whether a module consumes sparse convolution tensors.
 
@@ -76,7 +86,7 @@ def replace_submconv3d_for_export(module: nn.Module) -> None:
 
     :class:`SubMConv3d` of either library is converted: both carry spconv's
     constructor attributes and the KRSC weight layout, so the parameters move over
-    unchanged. Export runs on spconv even when training ran on t4sparse.
+    unchanged.
 
     Args:
         module: Module hierarchy traversed in-place.
@@ -1335,14 +1345,18 @@ def bound_rope_to_grid(module: nn.Module, extent: int) -> None:
             child.bound_to_grid(extent)
 
 
-def prepare_point_module_for_export(module: nn.Module) -> None:
+def prepare_point_module_for_export(
+    module: nn.Module, export_sparse_conv: ExportSparseConv
+) -> None:
     """Switch a PTv3 point-module hierarchy into export mode in place.
 
     Args:
         module: Module hierarchy whose attention, pooling, sparse-conv, and
             positional-encoding children are reconfigured for ONNX export.
+        export_sparse_conv: The library whose nodes the convolutions export as.
     """
-    replace_submconv3d_for_export(module)
+    if export_sparse_conv == ExportSparseConv.SPCONV:
+        replace_submconv3d_for_export(module)
     pooling_stage_index = 0
     for child in module.modules():
         if isinstance(child, SerializedAttention):
@@ -1415,6 +1429,7 @@ class PointTransformerV3Encoder(PointModule):
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
         activation_checkpointing: bool = False,
+        export_sparse_conv: ExportSparseConv = ExportSparseConv.SPCONV,
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1450,8 +1465,11 @@ class PointTransformerV3Encoder(PointModule):
                 every stage or one per stage. ``None`` disables RoPE.
             activation_checkpointing: Recompute the attention and MLP activations of every
                 block in the backward pass, see :class:`Block`.
+            export_sparse_conv: The library whose nodes the exported graph runs the sparse
+                convolutions on.
         """
         super().__init__()
+        self.export_sparse_conv = ExportSparseConv(export_sparse_conv)
         self.in_channels = in_channels
         self.order = list(order)
         self.stride = list(stride)
@@ -1558,7 +1576,7 @@ class PointTransformerV3Encoder(PointModule):
         export_encoder = deepcopy_without_flash(self)
         export_encoder.set_serialization_order(order)
         export_encoder.shuffle_orders = False
-        prepare_point_module_for_export(export_encoder)
+        prepare_point_module_for_export(export_encoder, self.export_sparse_conv)
         return export_encoder
 
     def export_forward(self, data_dict: dict[str, torch.Tensor]) -> Point:
@@ -1621,6 +1639,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
         activation_checkpointing: bool = False,
+        export_sparse_conv: ExportSparseConv = ExportSparseConv.SPCONV,
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1654,6 +1673,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
             activation_checkpointing: See :class:`PointTransformerV3Encoder`.
+            export_sparse_conv: See :class:`PointTransformerV3Encoder`.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1681,6 +1701,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
             activation_checkpointing=activation_checkpointing,
+            export_sparse_conv=export_sparse_conv,
         )
 
 

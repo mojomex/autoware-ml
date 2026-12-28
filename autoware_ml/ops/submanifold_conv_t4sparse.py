@@ -123,7 +123,9 @@ class T4SparseSubMConv3d(t4sparse.torch.SubMConv3d):
             TypeError: Raised when the ``indice_key`` slot on ``x`` holds the other
                 library's index structure, see the class docstring.
         """
-        if self.runs_on_t4sparse(x.features):
+        # An export writes t4sparse's nodes whatever the dtype, a layer that is to export on
+        # spconv is replaced before.
+        if torch.onnx.is_in_onnx_export() or self.runs_on_t4sparse(x.features):
             return super().forward(x)
         return self._forward_spconv(x)
 

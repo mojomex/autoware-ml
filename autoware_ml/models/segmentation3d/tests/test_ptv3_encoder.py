@@ -50,6 +50,7 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
 )
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
+    ExportSparseConv,
     Block,
     Cpe,
     Point,
@@ -174,6 +175,7 @@ def test_prepare_for_export_disables_flash_attention_without_mutating_live_encod
             super().__init__()
             self.order = ["hilbert"]
             self.shuffle_orders = True
+            self.export_sparse_conv = ExportSparseConv.SPCONV
             self.attention = attention_module
 
         def set_serialization_order(self, order: tuple[str, ...]) -> None:
@@ -222,6 +224,7 @@ def test_prepare_for_export_handles_loaded_flash_attention_module() -> None:
             super().__init__()
             self.order = ["hilbert"]
             self.shuffle_orders = True
+            self.export_sparse_conv = ExportSparseConv.SPCONV
             self.attention = attention_module
 
         def set_serialization_order(self, order: tuple[str, ...]) -> None:
